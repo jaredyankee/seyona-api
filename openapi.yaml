@@ -1,0 +1,163 @@
+# OpenAPI description of Seyona's public delivery API.
+#
+# One endpoint, because there is one. The value of writing it down is not the
+# size of the surface — it is that an endpoint with a published contract is a
+# different thing from a URL that happens to answer, and the questions this
+# document forces (what does v1 promise, what does an error look like, what is
+# cacheable) are ones that otherwise get answered by accident.
+#
+# Deliberately describes only what a customer integrates against. The dashboard
+# endpoints are session-authenticated and internal; they are not part of any
+# contract and should not be documented as though they were.
+
+openapi: 3.1.0
+
+info:
+  title: Seyona Delivery API
+  version: '1.0.0'
+  summary: Server-side delivery of published FAQ content.
+  description: |
+    Returns a page's published FAQ content as ready-to-render HTML, for sites
+    that want it in the initial HTML response rather than injected by the
+    widget after load.
+
+    **Why HTML and not JSON.** Returning markup means the caller writes no
+    rendering code. JSON would move that work to the integrator, which is
+    where an integration stalls. The markup carries no styling of its own and
+    inherits the host page's typography.
+
+    **Why failures are empty 200s.** The caller is injecting into a live page
+    at render time. It must never wait on this service and must never break
+    because of it, so every failure — unknown account, unmatched URL, inactive
+    page, no published content — returns an empty body with a 200. The caller
+    treats an empty response as "no FAQ on this page" and carries on, which
+    keeps their integration to one branch.
+
+    The cost of that choice is that a request mangled in transit looks exactly
+    like a page with nothing to show. Each case is distinguished in this
+    service's own logs instead.
+
+    **Unapproved content is never served.** Content awaiting review does not
+    reach a page by any route.
+  contact:
+    url: https://seyona.ai
+
+servers:
+  - url: https://app.seyona.ai
+    description: Production
+
+paths:
+  /v1/sites/{accountId}/faq-html:
+    get:
+      operationId: getFaqHtml
+      summary: Published FAQ content for one page, as HTML
+      description: |
+        Call this from a page template or server-rendering layer and render the
+        result inline where an FAQ section belongs.
+
+        Set a short timeout — two or three seconds — and render nothing on any
+        failure.
+
+        Render the response exactly as received. Everything is escaped before
+        it leaves this service; that guarantee does not survive the string
+        being concatenated with anything else first.
+      security: []
+      parameters:
+        - name: accountId
+          in: path
+          required: true
+          description: |
+            The account identifier, the same value as `data-id` on the embed
+            script.
+
+            This is an identifier, not a credential. The content it returns is
+            already public on the customer's own page, so there is nothing here
+            to protect by authenticating the read.
+          schema:
+            type: string
+            format: uuid
+          example: 1f20634b-b692-47e5-a454-d5bf7c1143df
+        - name: url
+          in: query
+          required: true
+          description: |
+            The full URL of the page being rendered, including scheme and host.
+
+            Matched against the websites on the account by host, ignoring
+            `www.` and scheme. A URL whose host matches no website on the
+            account returns empty — which is also what keeps `localhost` and
+            deploy previews from resolving to anything.
+
+            It stays a query parameter rather than a path segment because a URL
+            does not survive being one.
+          schema:
+            type: string
+            format: uri
+          example: https://example.com/pricing
+      responses:
+        '200':
+          description: |
+            Always returned on a well-formed GET, whether or not there is
+            content. An empty body means there is nothing to render.
+          headers:
+            Cache-Control:
+              description: |
+                One hour, with a day of stale-while-revalidate. Refresh cadence
+                is weekly at its fastest, so this is not the limiting factor on
+                freshness and callers may safely cache for longer.
+              schema:
+                type: string
+                example: public, max-age=3600, stale-while-revalidate=86400
+            Access-Control-Allow-Origin:
+              description: |
+                Present so the endpoint can also be called from a browser build
+                step or preview environment. Server-to-server calls carry no
+                Origin and this does no work for them.
+              schema:
+                type: string
+                example: '*'
+          content:
+            text/html:
+              schema:
+                type: string
+              examples:
+                content:
+                  summary: A page with published FAQs
+                  value: |
+                    <div id="seyona-faq-data" class="seyona-faq">
+                      <div class="seyona-faq__item">
+                        <h3 class="seyona-faq__question">Can JavaScript-injected content be indexed?</h3>
+                        <p class="seyona-faq__answer">Yes. Google renders JavaScript before indexing.</p>
+                      </div>
+                      <script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[]}</script>
+                    </div>
+                empty:
+                  summary: Nothing to render
+                  description: |
+                    Unknown account, a URL matching no website on the account,
+                    an inactive page, or a page with no published content yet.
+                    All four are indistinguishable by design.
+                  value: ''
+        '405':
+          description: |
+            Any method other than GET or OPTIONS. This endpoint is a read and
+            writes nothing — no view count, no state transition, no row
+            creation.
+          content:
+            text/html:
+              schema:
+                type: string
+    options:
+      operationId: preflightFaqHtml
+      summary: CORS preflight
+      security: []
+      responses:
+        '204':
+          description: Preflight accepted.
+
+components:
+  securitySchemes: {}
+
+tags:
+  - name: Delivery
+    description: Endpoints a customer's site calls at render time.
